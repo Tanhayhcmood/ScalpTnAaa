@@ -75,6 +75,8 @@ class Router:
         app.add_handler(CommandHandler("help", self._cmd_help))
         app.add_handler(CommandHandler("history", self._cmd_history))
 
+        app.add_handler(CommandHandler("reset_guardian", self._cmd_reset_guardian))
+
         # Add account conversation
         add_account_conv = ConversationHandler(
             entry_points=[CallbackQueryHandler(self._start_add_account, pattern="^accounts:add$")],
@@ -137,6 +139,23 @@ class Router:
             return
         await self._trading.show_trade_history(update, context)
 
+    async def _cmd_reset_guardian(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Clear a RiskGuardian halt via /reset_guardian."""
+        if not await self._rate_check(update):
+            return
+        ok, user = await self._auth.check_permission(update, "can_control_robot")
+        if not ok:
+            return
+        result = await self._dashboard._robot.reset_guardian()
+        await self._auth.record_action(
+            user, "ROBOT_RESET_GUARDIAN", "Robot control: reset_guardian", success=result
+        )
+        if update.message:
+            await update.message.reply_text(
+                "✅ Reset command sent. Check /status."
+                if result else "⚠️ Command may not have reached the robot."
+            )
+
     async def _cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._rate_check(update):
             return
@@ -151,6 +170,7 @@ class Router:
             "/menu — Main menu\n"
             "/status — Quick status\n"
             "/history — Recent closed trades\n"
+            "/reset_guardian — Clear risk halt\n"
             "/help — This message\n\n"
             f"Your role: <b>{user.role_icon} {user.role.value}</b>"
         )
