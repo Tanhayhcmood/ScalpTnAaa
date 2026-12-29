@@ -43,6 +43,7 @@ from live_trading.config import (
 )
 from live_trading.logger import get_logger
 from live_trading.risk.guardian import RiskGuardian, GuardianStatus
+from live_trading.risk.swing_levels import swing_trade_params
 from live_trading.risk.trailing_stop import (
     TrailingConfig, compute_staircase_sl, should_apply, r_multiple_of,
 )
@@ -918,12 +919,25 @@ class GoldScalperLive:
             return
 
         # 9. ── PLACE ORDER ────────────────────────────────────────────────────
-        tp_params = decision.trade_params
+        # SL/TP from swings, priced off the live quote (not the candle close)
+        quote = await get_current_quote(SYMBOL)
+        tr = [max(c.high - c.low, abs(c.high - p.close), abs(c.low - p.close))
+              for p, c in zip(candles[-15:-1], candles[-14:])]
+        tp_params = swing_trade_params(
+            decision.trade_params, decision.direction, candles, sum(tr) / len(tr),
+            float(quote.get("bid", 0)), float(quote.get("ask", 0)),
+            balance, RISK_PERCENT,
+        )
+        min_rr = decision.regime_rules.min_rr
+        if tp_params is None or tp_params.risk_reward_ratio < min_rr:
+            log.info(f"No trade [{tf}] → no usable swing levels or R:R below {min_rr}")
+            return
+        decision.trade_params = tp_params
         log.info(
             f"🔔 SIGNAL [{tf}] {decision.direction}  "
             f"conf={decision.confidence:.1f}%  "
             f"lot={tp_params.lot_size}  "
-            f"SL={tp_params.stop_loss}  TP={tp_params.take_profit}  "
+            f"entry={tp_params.entry_price}  SL={tp_params.stop_loss}  TP={tp_params.take_profit}  "
             f"R:R={tp_params.risk_reward_ratio:.2f}  "
             f"slippage≤{SLIPPAGE_POINTS}pts"
         )
