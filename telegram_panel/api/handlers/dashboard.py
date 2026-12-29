@@ -103,7 +103,12 @@ class DashboardHandler(BaseHandler):
                     pass
             return
         formatter = MessageFormatter()
-        text = formatter.welcome(user.display_name if user else "User")
+        try:
+            state = await self._robot.get_state()
+        except Exception:
+            logger.warning("Home screen: robot state unavailable", exc_info=True)
+            state = {}
+        text = formatter.welcome(user.display_name if user else "User", state)
         await self.edit_or_reply(update, context, text, Keyboards.main_menu())
 
     async def show_dashboard(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
