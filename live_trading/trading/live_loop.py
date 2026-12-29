@@ -43,7 +43,9 @@ from live_trading.config import (
 )
 from live_trading.logger import get_logger
 from live_trading.risk.guardian import RiskGuardian, GuardianStatus
-from live_trading.risk.swing_levels import swing_trade_params
+from live_trading.risk.swing_levels import (
+    PULLBACK_BARS, pullback_state, swing_stop, swing_trade_params,
+)
 from live_trading.risk.trailing_stop import (
     TrailingConfig, compute_staircase_sl, should_apply, r_multiple_of,
 )
@@ -92,6 +94,7 @@ _ACC_REFRESH_INTERVAL = 30.0
 
 class GoldScalperLive:
     def __init__(self):
+        self._pullbacks: dict = {}  # tf -> setup waiting for a better price
         self.running: bool = True
         self.paused:  bool = False
         self.loop_count: int = 0
@@ -467,6 +470,8 @@ class GoldScalperLive:
                             log.debug(f"Between-bar acc refresh skipped: {_acc_err}")
                     self._write_state("WAITING", self._last_acc_info)
 
+                await self._check_pullbacks()
+
                 await asyncio.sleep(BAR_CHECK_INTERVAL)
 
         except asyncio.CancelledError:
@@ -507,6 +512,28 @@ class GoldScalperLive:
             await disconnect()
             self._write_state("STOPPED")
             log.info("Engine stopped.")
+
+    async def _check_pullbacks(self) -> None:
+        """Enter a waiting setup once price is close enough to its SL.
+
+        Re-runs the whole bar handler, so the signal and every gate are
+        checked again with current data before any order is sent.
+        """
+        if not self._pullbacks:
+            return
+        quote = await get_current_quote(SYMBOL)
+        if not quote:
+            return
+        now = asyncio.get_event_loop().time()
+        for tf, setup in list(self._pullbacks.items()):
+            state = pullback_state(setup["direction"], setup["sl"],
+                                   float(quote["bid"]), float(quote["ask"]))
+            if now > setup["expires"] or state == "cancel":
+                del self._pullbacks[tf]
+                log.info(f"[{tf}] pullback setup dropped (expired or SL passed)")
+            elif state == "enter":
+                del self._pullbacks[tf]
+                await self._on_new_bar(setup["bar_time"], tf, from_pullback=True)
 
     # ── Bar detection ─────────────────────────────────────────────────────────
 
@@ -561,7 +588,8 @@ class GoldScalperLive:
 
     # ── Per-bar handler ───────────────────────────────────────────────────────
 
-    async def _on_new_bar(self, bar_time: datetime, tf: str = TIMEFRAME) -> None:
+    async def _on_new_bar(self, bar_time: datetime, tf: str = TIMEFRAME,
+                          from_pullback: bool = False) -> None:
         # 1. Fetch candles for this timeframe (M5 / M10 / M15 / M20)
         candles = await fetch_candles(SYMBOL, tf, CANDLE_WINDOW)
         if len(candles) < 50:
@@ -929,6 +957,19 @@ class GoldScalperLive:
             balance, RISK_PERCENT,
         )
         min_rr = decision.regime_rules.min_rr
+        if tp_params is None:
+            atr = sum(tr) / len(tr)
+            bid, ask = float(quote.get("bid", 0)), float(quote.get("ask", 0))
+            far_sl = swing_stop(decision.direction, candles, atr, bid, ask)
+            if (far_sl is not None and not from_pullback
+                    and pullback_state(decision.direction, far_sl, bid, ask) == "wait"):
+                minutes = int("".join(c for c in tf if c.isdigit()) or 15)
+                self._pullbacks[tf] = {
+                    "direction": decision.direction, "sl": far_sl, "bar_time": bar_time,
+                    "expires": asyncio.get_event_loop().time() + PULLBACK_BARS * minutes * 60,
+                }
+                log.info(f"⏳ [{tf}] {decision.direction} waiting for pullback (SL {far_sl})")
+                return
         if tp_params is None or tp_params.risk_reward_ratio < min_rr:
             log.info(f"No trade [{tf}] → no usable swing levels or R:R below {min_rr}")
             return
