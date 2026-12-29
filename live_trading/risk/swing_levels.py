@@ -1,4 +1,4 @@
-"""SL behind the previous swing, TP just before the second swing ahead."""
+"""SL behind the previous swing within a fixed band, TP at twice the SL."""
 import logging
 import os
 from dataclasses import replace
@@ -8,12 +8,13 @@ from live_trading.risk.capital_manager import CapitalOutput, _calc_lot_size
 
 PIVOT_BARS = 3           # candles on each side that confirm a swing
 SL_BUFFER_ATR = 0.25     # room beyond the SL swing
-MIN_SL_ATR = 1.0         # never place the SL closer than this
-MAX_TRADE_RISK_PCT = float(os.environ.get("MAX_TRADE_RISK_PERCENT", "5"))
+PULLBACK_BARS = 3        # how long to wait for a better price
+SL_MIN_USD = 6.0         # price distance; at 0.01 lot this is also the loss
+SL_MAX_USD = 12.0        # farther than this waits for a pullback
+TP_RR = 2.0              # so TP is 12 to 24
+MAX_TRADE_RISK_PCT = float(os.environ.get("MAX_TRADE_RISK_PERCENT", "6"))
 USD_PER_LOT = 100        # XAUUSD: 1 lot = 100 oz
 log = logging.getLogger(__name__)
-TP_BUFFER_ATR = 0.10     # stop short of the TP swing
-MIN_SWING_GAP_ATR = 0.50  # closer levels count as one swing
 
 
 def _swings(candles, high: bool) -> list:
@@ -28,42 +29,45 @@ def _swings(candles, high: bool) -> list:
     return out
 
 
-def swing_trade_params(base: CapitalOutput, direction: str, candles, atr: float,
-                       bid: float, ask: float, balance: float,
-                       risk_pct: float) -> Optional[CapitalOutput]:
-    """Rebuild SL/TP/lot from the live quote. None means: do not trade."""
+def swing_stop(direction: str, candles, atr: float,
+               bid: float, ask: float) -> Optional[float]:
+    """SL price behind the previous swing, or None if there is none."""
     if atr <= 0 or bid <= 0 or ask < bid:
         return None
     buy = direction == "BUY"
     sign = 1 if buy else -1
     entry = ask if buy else bid
-    spread = ask - bid
-
     # previous swing: the most recent one on the losing side of the price
     stop = next((p for p in reversed(_swings(candles, high=not buy))
                  if (entry - p) * sign > 0), None)
     if stop is None:
         return None
+    sl = stop - sign * SL_BUFFER_ATR * atr + (0 if buy else ask - bid)
+    return round(sl, 2)
 
-    # swings ahead, nearest first
-    levels = []
-    for p in sorted(_swings(candles, high=buy), reverse=not buy):
-        if (p - entry) * sign > 0 and (
-                not levels or abs(p - levels[-1]) >= MIN_SWING_GAP_ATR * atr):
-            levels.append(p)
-    if len(levels) < 2:
-        return None
 
-    # a SELL closes at the ask, so both of its levels must allow for spread
-    sl = stop - sign * SL_BUFFER_ATR * atr + (0 if buy else spread)
-    tp = levels[1] - sign * TP_BUFFER_ATR * atr + (0 if buy else spread)
-    if (entry - sl) * sign < MIN_SL_ATR * atr:
-        sl = entry - sign * MIN_SL_ATR * atr
-    sl, tp = round(sl, 2), round(tp, 2)
-    risk = (entry - sl) * sign
-    reward = (tp - entry) * sign
-    if risk <= 0 or reward <= 0:
+def pullback_state(direction: str, sl: float, bid: float, ask: float) -> str:
+    """'enter', 'wait' for a better price, or 'cancel' once the SL is passed."""
+    dist = ask - sl if direction == "BUY" else sl - bid
+    if dist <= 0:
+        return "cancel"
+    return "enter" if round(dist, 2) <= SL_MAX_USD else "wait"
+
+
+def swing_trade_params(base: CapitalOutput, direction: str, candles, atr: float,
+                       bid: float, ask: float, balance: float,
+                       risk_pct: float) -> Optional[CapitalOutput]:
+    """Rebuild SL/TP/lot from the live quote. None means: do not trade now."""
+    stop_loss = swing_stop(direction, candles, atr, bid, ask)
+    if stop_loss is None or pullback_state(direction, stop_loss, bid, ask) != "enter":
         return None
+    sign = 1 if direction == "BUY" else -1
+    entry = ask if direction == "BUY" else bid
+    # a very near swing is widened to the minimum; TP is 2x the SL
+    risk = round(max((entry - stop_loss) * sign, SL_MIN_USD), 2)
+    reward = round(risk * TP_RR, 2)
+    sl = round(entry - sign * risk, 2)
+    tp = round(entry + sign * reward, 2)
 
     lot, _ = _calc_lot_size(risk, balance, risk_pct)
     # the minimum lot can risk far more than risk_pct, so check the real amount
