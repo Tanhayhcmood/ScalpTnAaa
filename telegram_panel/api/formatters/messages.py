@@ -3,6 +3,7 @@ Message Formatter — professional Unicode card-style message templates.
 Produces beautiful, consistent messages for every panel screen.
 """
 
+from html import escape
 from datetime import datetime, timezone
 from typing import Optional, Any
 from ...config.constants import RobotStatus, ConnectionStatus, ICONS
@@ -23,14 +24,28 @@ class MessageFormatter:
     # ─── Home / Welcome ──────────────────────────────────────────────────────
 
     @staticmethod
-    def welcome(user_name: str) -> str:
-        return (
-            f"🤖 <b>GoldScalperPro Control Panel</b>\n"
-            f"<code>{_THICK_DIVIDER}</code>\n\n"
-            f"Welcome, <b>{user_name}</b>.\n"
-            f"Select an option from the menu below.\n\n"
-            f"<i>Panel v1.0 · GoldScalperPro v4</i>"
-        )
+    def welcome(user_name: str, state: Optional[dict] = None) -> str:
+        state = state or {}
+        info = state.get("account_info") or state.get("account") or {}
+        status = str(state.get("status", "")).lower()
+        label = {
+            "running": "🟢 فعال", "waiting": "🟢 منتظر فرصت", "scanning": "🟢 در حال تحلیل",
+            "paused": "🟡 توقف موقت", "stopped": "🔴 متوقف", "error": "❌ خطا",
+        }.get(status, "⚪️ نامشخص")
+        lines = [
+            "✨ <b>GoldScalper Pro</b>  |  نسخه 5.0",
+            "<i>مرکز کنترل هوشمند طلا</i>",
+            "",
+            f"سلام <b>{escape(str(user_name))}</b> 👋",
+            "",
+            f"وضعیت ربات: <b>{label}</b>",
+        ]
+        if info.get("balance") is not None:
+            lines.append(f"💰 موجودی: <code>{float(info['balance']):,.2f}</code>")
+        if info.get("equity") is not None:
+            lines.append(f"📊 اکوئیتی: <code>{float(info['equity']):,.2f}</code>")
+        lines += ["", "یک بخش را انتخاب کن:"]
+        return "\n".join(lines)
 
     # ─── Dashboard ───────────────────────────────────────────────────────────
 
