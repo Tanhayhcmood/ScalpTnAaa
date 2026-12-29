@@ -881,18 +881,15 @@ async def get_last_completed_bar_time(
 
 def mt5_pos_to_dict(pos: dict) -> dict:
     """Normalise a raw mt5rest OpenedOrder dict into the standard internal format."""
-    type_map = {0: "BUY", 1: "SELL"}
+    # mt5rest may send 0/1 or text ("Sell"); trade-log repairs send "BUY"/"SELL"
     raw_type = pos.get("type", pos.get("orderType", 0))
-    try:
-        raw_type = int(raw_type)
-    except (TypeError, ValueError):
-        raw_type = 0
+    side = "SELL" if str(raw_type).strip().upper() in ("1", "SELL") else "BUY"
 
     return {
         "id":         str(pos.get("ticket", pos.get("identifier", ""))),
         "ticket":     pos.get("ticket", pos.get("identifier", 0)),
         "symbol":     pos.get("symbol", ""),
-        "type":       type_map.get(raw_type, "BUY"),
+        "type":       side,
         "volume":     float(pos.get("volume", pos.get("lots", 0.0))),
         "open_price": float(pos.get("openPrice", pos.get("price_open", 0.0))),
         "sl":         float(pos.get("stopLoss",  pos.get("sl", 0.0))),
